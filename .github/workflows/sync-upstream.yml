@@ -1,0 +1,78 @@
+name: Sync Fork Main with Upstream
+run-name: "Mirror Sync Upstream [${{ inputs.correlation_id || github.run_id }}]"
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: "ID de correlação enviado pelo Gate do CS-App"
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  sync-fork:
+    name: Sync Fork main <- dentalpin/dentalpin:main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Sync fork main with upstream and assert SHA match
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CORRELATION_ID: ${{ inputs.correlation_id }}
+        run: |
+          set -euo pipefail
+          before_sha=$(gh api "repos/${{ github.repository }}/git/ref/heads/main" --jq '.object.sha')
+          upstream_sha=$(gh api "repos/dentalpin/dentalpin/git/ref/heads/main" --jq '.object.sha')
+
+          echo "before_sha=${before_sha}"
+          echo "upstream_sha=${upstream_sha}"
+
+          merge_resp=$(gh api -X POST "repos/${{ github.repository }}/merge-upstream" -f branch=main)
+          echo "merge_upstream_response=${merge_resp}"
+
+          after_sha=$(gh api "repos/${{ github.repository }}/git/ref/heads/main" --jq '.object.sha')
+          echo "after_sha=${after_sha}"
+
+          if [ "$after_sha" != "$upstream_sha" ]; then
+            echo "::error::Gate Assertion failed: after_sha ($after_sha) != upstream_sha ($upstream_sha)"
+            exit 1
+          fi
+
+          changed="false"
+          if [ "$before_sha" != "$after_sha" ]; then
+            changed="true"
+          fi
+          synced_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          cat <<JSON > mirror-sync-result.json
+          {
+            "correlation_id": "${CORRELATION_ID}",
+            "status": "pass",
+            "before_sha": "${before_sha}",
+            "after_sha": "${after_sha}",
+            "upstream_sha": "${upstream_sha}",
+            "changed": ${changed},
+            "synced_at_utc": "${synced_at}"
+          }
+          JSON
+
+          {
+            echo "## Mirror Sync Upstream"
+            echo "- **Correlation ID:** \`${CORRELATION_ID:-n/a}\`"
+            echo "- **Before SHA:** \`${before_sha}\`"
+            echo "- **After SHA:** \`${after_sha}\`"
+            echo "- **Upstream SHA:** \`${upstream_sha}\`"
+            echo "- **Changed:** \`${changed}\`"
+            echo "- **Status:** \`pass\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mirror-sync-result
+          path: mirror-sync-result.json
+          retention-days: 7
